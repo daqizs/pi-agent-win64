@@ -20,7 +20,6 @@
     "npm:@narumitw/pi-lsp",
     "npm:pi-subagents",
     "npm:pi-web-access",
-    "npm:pi-background-tasks@2.6.10",
     "npm:@estebanforge/pi-codegraph-enhanced",
     "npm:@walterra/pi-charts",
     "npm:pi-hashline-edit-pro"

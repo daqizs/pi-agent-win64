@@ -21,6 +21,38 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * 借鉴 pi-rust 的 RPI_AGENT_DIAGNOSTICS：
+ * 设 PI_AGENT_DIAGNOSTICS=1（或指定文件路径 PI_AGENT_DIAGNOSTICS_FILE）时，
+ * 才将逐回合/逐工具耗时以 JSONL 写入诊断日志；未设置时零 I/O 开销。
+ */
+function diagEnabled(): boolean {
+	const v = process.env.PI_AGENT_DIAGNOSTICS?.trim();
+	return Boolean(v && v !== "0" && v.toLowerCase() !== "false");
+}
+
+function emitDiag(record: Record<string, unknown>): void {
+	if (!diagEnabled()) return;
+	const line = JSON.stringify({ ts: new Date().toISOString(), ...record }) + "\n";
+	const target = process.env.PI_AGENT_DIAGNOSTICS_FILE?.trim();
+	if (target) {
+		try {
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.appendFileSync(target, line, "utf8");
+		} catch {
+			// 诊断写入失败不影响主流程
+		}
+		return;
+	}
+	try {
+		process.stderr.write(`[pi-diag] ${line}`);
+	} catch {
+		// 忽略 stderr 不可写
+	}
+}
 
 /** 只用到 fg / bold 两个方法，避免把扩展绑死在 Theme 的完整实现上。 */
 interface StyleLike {
@@ -272,24 +304,6 @@ export default function elapsedStatus(pi: ExtensionAPI) {
 		if (turnCount >= 25) {
 			hints.push(`回合数偏高（${turnCount} 回合），检查是否微步串行或换强模型先定方案`);
 		}
-		if (active > 60_000 && toolShare >= 0.5) {
-			hints.push(`工具耗时占活跃 ${pct(toolShare)}，排查长耗时命令或改为单脚本并发探针`);
-		}
-		if (turnCount >= 25) {
-			hints.push(`回合数偏高（${turnCount} 回合），检查是否微步串行或换强模型先定方案`);
-		}
-		if (active > 60_000 && toolShare >= 0.5) {
-			hints.push(`工具耗时占活跃 ${pct(toolShare)}，排查长耗时命令或改为单脚本并发探针`);
-		}
-		if (turnCount >= 25) {
-			hints.push(`回合数偏高（${turnCount} 回合），检查是否微步串行或换强模型先定方案`);
-		}
-		if (active > 60_000 && toolShare >= 0.5) {
-			hints.push(`工具耗时占活跃 ${pct(toolShare)}，排查长耗时命令或改为单脚本并发探针`);
-		}
-		if (turnCount >= 25) {
-			hints.push(`回合数偏高（${turnCount} 回合），检查是否微步串行或换强模型先定方案`);
-		}
 		const avgActivePerTurn = turnCount > 0 ? active / turnCount : 0;
 		if (turnCount >= 3 && avgActivePerTurn > 20_000) {
 			hints.push(`单回合均 ${fmt(avgActivePerTurn)}，偏慢，考虑缩小上下文或换更快的模型`);
@@ -381,17 +395,36 @@ export default function elapsedStatus(pi: ExtensionAPI) {
 		prev.calls += 1;
 		if (typeof d === "number" && Number.isFinite(d) && d > 0) prev.ms += d;
 		byTool.set(name, prev);
+		emitDiag({
+			event: "tool_end",
+			turn: turnCount + 1,
+			tool: name,
+			durationMs: typeof d === "number" && Number.isFinite(d) ? Math.round(d) : null,
+			isError: Boolean(e?.isError),
+		});
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
 		const dur = turnOpen && turnStart ? Math.max(0, Date.now() - turnStart) : 0;
+		const thisTurnToolMs = turnToolMs;
+		const thisTurnModelMs = Math.max(0, dur - thisTurnToolMs);
 		activeMs += dur;
-		modelMs += Math.max(0, dur - turnToolMs);
+		modelMs += thisTurnModelMs;
 		turnToolMs = 0;
 		turnOpen = false;
 		turnCount += 1;
 		const msg = (event as any)?.message;
 		if (msg?.role === "assistant") addUsage(usage, msg.usage);
+		emitDiag({
+			event: "turn_end",
+			turn: turnCount,
+			turnMs: Math.round(dur),
+			modelMs: Math.round(thisTurnModelMs),
+			toolMs: Math.round(thisTurnToolMs),
+			inputTokens: msg?.usage?.input ?? 0,
+			outputTokens: msg?.usage?.output ?? 0,
+			cacheReadTokens: msg?.usage?.cacheRead ?? 0,
+		});
 		idleSince = Date.now();
 		paint(ctx);
 	});
